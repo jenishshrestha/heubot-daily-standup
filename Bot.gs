@@ -114,8 +114,24 @@ function base64UrlEncode(input) {
  * Generic call to chat.googleapis.com authenticated as the bot.
  * Returns parsed JSON, or null if the response body was empty.
  * Throws on any non-2xx with the response body in the error message.
+ *
+ * Retries a 429 (rate limited) up to 3 times, waiting 1s, 2s, then 4s.
+ * Chat allows about one message write per second per space, and a 429
+ * means the request was not processed, so sending it again is safe.
  */
 function botFetch(method, path, payload) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return botFetchOnce_(method, path, payload);
+    } catch (e) {
+      if (attempt > 3 || e.message.indexOf('failed (429)') === -1) throw e;
+      Logger.log('Chat API rate limited on ' + method + ' ' + path + ', retry ' + attempt + '/3');
+      Utilities.sleep(1000 * Math.pow(2, attempt - 1));
+    }
+  }
+}
+
+function botFetchOnce_(method, path, payload) {
   var token = getBotAccessToken();
   var url = 'https://chat.googleapis.com' + path;
 
