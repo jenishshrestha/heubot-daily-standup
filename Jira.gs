@@ -13,7 +13,10 @@
  */
 
 /**
- * Fetches active Jira tickets assigned to a user.
+ * Fetches a user's tickets in the current sprint: assigned to them, in
+ * an active sprint on any board, in any status except the Done category.
+ * Backlog tickets and boards with no active sprint are left out.
+ *
  * @param {string} email - The team member's email (used as Jira assignee)
  * @returns {Array<Object>} Array of { key, summary, status, url }
  */
@@ -37,33 +40,38 @@ function fetchJiraTickets(email) {
 
   var auth = Utilities.base64Encode(jiraEmail + ':' + jiraToken);
 
-  var jql = 'assignee = "' + email + '" AND statusCategory != Done ORDER BY updated DESC';
+  var jql = 'assignee = "' + email + '" AND sprint in openSprints()'
+    + ' AND statusCategory != Done ORDER BY updated DESC';
 
-  var url = 'https://' + domain + '/rest/api/3/search/jql'
+  var baseUrl = 'https://' + domain + '/rest/api/3/search/jql'
     + '?jql=' + encodeURIComponent(jql)
     + '&fields=key,summary,status'
-    + '&maxResults=50';
+    + '&maxResults=100';
 
-  var response = UrlFetchApp.fetch(url, {
-    method: 'GET',
-    headers: {
-      'Authorization': 'Basic ' + auth,
-      'Accept': 'application/json'
-    },
-    muteHttpExceptions: true
-  });
-
-  var code = response.getResponseCode();
-  if (code !== 200) {
-    Logger.log('Jira API error (' + code + '): ' + response.getContentText());
-    return [];
-  }
-
-  var data = JSON.parse(response.getContentText());
   var tickets = [];
+  var pageToken = null;
 
-  if (data.issues) {
-    data.issues.forEach(function(issue) {
+  // Follow nextPageToken so nobody's tickets are cut off at one page.
+  // 5 pages (500 tickets) is a guard against looping, not a real limit.
+  for (var page = 0; page < 5; page++) {
+    var url = baseUrl + (pageToken ? '&nextPageToken=' + encodeURIComponent(pageToken) : '');
+    var response = UrlFetchApp.fetch(url, {
+      method: 'GET',
+      headers: {
+        'Authorization': 'Basic ' + auth,
+        'Accept': 'application/json'
+      },
+      muteHttpExceptions: true
+    });
+
+    var code = response.getResponseCode();
+    if (code !== 200) {
+      Logger.log('Jira API error (' + code + '): ' + response.getContentText());
+      return [];
+    }
+
+    var data = JSON.parse(response.getContentText());
+    (data.issues || []).forEach(function(issue) {
       tickets.push({
         key: issue.key,
         summary: issue.fields.summary,
@@ -71,6 +79,9 @@ function fetchJiraTickets(email) {
         url: 'https://' + domain + '/browse/' + issue.key
       });
     });
+
+    if (!data.nextPageToken || data.isLast) break;
+    pageToken = data.nextPageToken;
   }
 
   return tickets;
